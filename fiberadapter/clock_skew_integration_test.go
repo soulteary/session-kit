@@ -42,48 +42,8 @@ func TestRevocablePeerClockSpreadPreservesSessionAndRevocation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store := fibersession.NewStore(cfg)
-			app := fiber.New()
-			app.Get("/seed", func(c fiber.Ctx) error {
-				s, e := store.Get(c)
-				if e != nil {
-					return e
-				}
-				defer s.Release()
-				if e = session.Authenticate(s); e != nil {
-					return e
-				}
-				return c.SendString(s.ID())
-			})
-			app.Get("/check", func(c fiber.Ctx) error {
-				s, e := store.Get(c)
-				if e != nil {
-					return e
-				}
-				defer s.Release()
-				if session.IsAuthenticated(s) {
-					if err := s.Save(); err != nil {
-						return err
-					}
-					return c.SendString(s.ID())
-				}
-				return c.SendStatus(401)
-			})
-			response, err := app.Test(httptest.NewRequest("GET", "http://gateway.example/seed", nil))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := io.ReadAll(response.Body)
-			if err := response.Body.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if err != nil || response.StatusCode != 200 {
-				t.Fatalf("seed status=%d err=%v", response.StatusCode, err)
-			}
-			payload, err := storage.GetSession(string(raw))
-			if err != nil || len(payload) == 0 {
-				t.Fatal("seed missing", err)
-			}
+			app := newPeerClockTestApp(cfg)
+			payload := seedPeerClockSession(t, app, storage)
 			// This token deadline is what an otherwise identical issuer with a 50-millisecond
 			// ahead wall clock produces. Persist valid session bytes as that issuer would.
 			aheadID := session.NewRevocableSessionID(lifetime + 50*time.Millisecond)
@@ -95,7 +55,7 @@ func TestRevocablePeerClockSpreadPreservesSessionAndRevocation(t *testing.T) {
 			}
 			request := httptest.NewRequest("GET", "http://gateway.example/check", nil)
 			request.AddCookie(&http.Cookie{Name: "sid", Value: aheadID})
-			response, err = app.Test(request)
+			response, err := app.Test(request)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -121,4 +81,55 @@ func TestRevocablePeerClockSpreadPreservesSessionAndRevocation(t *testing.T) {
 
 		})
 	}
+}
+
+func newPeerClockTestApp(cfg fibersession.Config) *fiber.App {
+	store := fibersession.NewStore(cfg)
+	app := fiber.New()
+	app.Get("/seed", func(c fiber.Ctx) error {
+		s, e := store.Get(c)
+		if e != nil {
+			return e
+		}
+		defer s.Release()
+		if e = session.Authenticate(s); e != nil {
+			return e
+		}
+		return c.SendString(s.ID())
+	})
+	app.Get("/check", func(c fiber.Ctx) error {
+		s, e := store.Get(c)
+		if e != nil {
+			return e
+		}
+		defer s.Release()
+		if session.IsAuthenticated(s) {
+			if err := s.Save(); err != nil {
+				return err
+			}
+			return c.SendString(s.ID())
+		}
+		return c.SendStatus(401)
+	})
+	return app
+}
+
+func seedPeerClockSession(t *testing.T, app *fiber.App, storage session.RevocationStorage) []byte {
+	t.Helper()
+	response, err := app.Test(httptest.NewRequest("GET", "http://gateway.example/seed", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(response.Body)
+	if err := response.Body.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("seed status=%d err=%v", response.StatusCode, err)
+	}
+	payload, err := storage.GetSession(string(raw))
+	if err != nil || len(payload) == 0 {
+		t.Fatal("seed missing", err)
+	}
+	return payload
 }

@@ -5,14 +5,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	session "github.com/soulteary/session-kit/v3"
 )
 
-func TestRedisAtomicRevocationAndDeadline(t *testing.T) {
+func newRedisRevocationTestStorage(t *testing.T) (*miniredis.Miniredis, *Storage) {
+	t.Helper()
 	server, client := setupMiniRedis(t)
-	defer server.Close()
-	defer func() { _ = client.Close() }()
-	s := New(client, "revocable:")
+	t.Cleanup(server.Close)
+	t.Cleanup(func() { _ = client.Close() })
+	return server, New(client, "revocable:")
+}
+
+func TestRedisRevocationRejectsStaleWrites(t *testing.T) {
+	server, s := newRedisRevocationTestStorage(t)
 	id := session.NewRevocableSessionID(time.Hour)
 	if err := s.SetSessionIfActive(id, []byte("authenticated"), 24*time.Hour); err != nil {
 		t.Fatal(err)
@@ -24,7 +30,7 @@ func TestRedisAtomicRevocationAndDeadline(t *testing.T) {
 	if ttl := server.TTL(s.buildKey(id)); ttl > time.Hour || ttl <= 0 {
 		t.Fatalf("invalid bounded TTL %s", ttl)
 	}
-	other := New(client, "revocable:")
+	other := New(s.client, s.keyPrefix)
 	if err := other.RevokeSession(id); err != nil {
 		t.Fatal(err)
 	}
@@ -34,6 +40,10 @@ func TestRedisAtomicRevocationAndDeadline(t *testing.T) {
 	if err := s.SetSessionIfActive(id, []byte("stale authenticated snapshot"), time.Hour); !errors.Is(err, session.ErrSessionRevoked) {
 		t.Fatalf("revived session: %v", err)
 	}
+}
+
+func TestRedisRevocationEnforcesDeadline(t *testing.T) {
+	server, s := newRedisRevocationTestStorage(t)
 	future := session.NewRevocableSessionID(time.Hour)
 	server.SetTime(time.Now().Add(2 * time.Hour))
 	if err := s.SetSessionIfActive(future, []byte("late snapshot"), time.Hour); !errors.Is(err, session.ErrSessionExpired) {
@@ -50,6 +60,10 @@ func TestRedisAtomicRevocationAndDeadline(t *testing.T) {
 	if payload, err := s.GetSession(expired); err != nil || payload != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRedisRevocationRejectsLegacyEncoding(t *testing.T) {
+	_, s := newRedisRevocationTestStorage(t)
 	if payload, err := s.GetSession("legacy"); err != nil || payload != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +73,10 @@ func TestRedisAtomicRevocationAndDeadline(t *testing.T) {
 	if err := s.RevokeSession("legacy"); !errors.Is(err, session.ErrSessionEncoding) {
 		t.Fatal(err)
 	}
+}
+
+func TestRedisRevocationRespectsShorterTTL(t *testing.T) {
+	server, s := newRedisRevocationTestStorage(t)
 	fresh := session.NewRevocableSessionID(time.Hour)
 	if err := s.SetSessionIfActive(fresh, []byte("x"), time.Minute); err != nil {
 		t.Fatal(err)
@@ -69,6 +87,10 @@ func TestRedisAtomicRevocationAndDeadline(t *testing.T) {
 	if err := s.SetSessionIfActive(fresh, nil, time.Minute); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRedisRevocationRejectsCorruptPayload(t *testing.T) {
+	_, s := newRedisRevocationTestStorage(t)
 	bad := session.NewRevocableSessionID(time.Hour)
 	if err := s.Set(bad, []byte("legacy payload"), time.Hour); err != nil {
 		t.Fatal(err)
@@ -79,6 +101,11 @@ func TestRedisAtomicRevocationAndDeadline(t *testing.T) {
 	if err := s.SetSessionIfActive(bad, []byte("x"), time.Hour); !errors.Is(err, session.ErrSessionEncoding) {
 		t.Fatal(err)
 	}
+}
+
+func TestRedisRevocationRejectsMissingClientAndOutage(t *testing.T) {
+	server, s := newRedisRevocationTestStorage(t)
+	id := session.NewRevocableSessionID(time.Hour)
 	missing := New(nil, "missing:")
 	if err := missing.SetSessionIfActive(id, []byte("x"), time.Hour); err == nil {
 		t.Fatal("nil client accepted")
