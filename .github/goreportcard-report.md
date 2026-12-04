@@ -1,11 +1,11 @@
 # Go Report Card
 
-**Grade: A+** (99.0%)
+**Grade: A+** (100.0%)
 
 | Metric | Value |
 | ------ | ----- |
 | Files | 35 |
-| Issues | 3 |
+| Issues | 0 |
 
 ## Checks
 
@@ -13,21 +13,12 @@
 | ----- | ----- |
 | gofmt | 100% |
 | go_vet | 100% |
-| gocyclo | 91% |
+| gocyclo | 100% |
 | ineffassign | 100% |
 | license | 100% |
 | misspell | 100% |
 
-## Issues
-
-### gocyclo
-
-- `redisstore/revocation_test.go`
-  - Line 11: cyclomatic complexity 31 for function TestRedisAtomicRevocationAndDeadline
-- `fiberadapter/clock_skew_integration_test.go`
-  - Line 20: cyclomatic complexity 26 for function TestRevocablePeerClockSpreadPreservesSessionAndRevocation
-- `fiberadapter/revocation_test.go`
-  - Line 22: cyclomatic complexity 39 for function TestRevocableFiberLogoutRejectsInflightSave
+No issues found. Nice work!
 
 ---
 

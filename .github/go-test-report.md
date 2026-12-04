@@ -4,8 +4,8 @@
 
 | Metric | Value |
 | --- | --- |
-| Total | 154 |
-| Passed | 154 |
+| Total | 159 |
+| Passed | 159 |
 | Failed | 0 |
 | Skipped | 0 |
 | Coverage | 95.83% |
@@ -17,4 +17,4 @@
 | --- | --- | --- | --- | --- |
 | . | pass | 84 | 0 | 97.73% |
 | fiberadapter | pass | 24 | 0 | 96.49% |
-| redisstore | pass | 46 | 0 | 91.71% |
+| redisstore | pass | 51 | 0 | 91.71% |
