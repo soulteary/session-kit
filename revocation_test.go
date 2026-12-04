@@ -65,6 +65,11 @@ func TestMemoryRevocationSurvivesDelayedSave(t *testing.T) {
 	if !s.data[s.buildKey(id)].expiresAt.Equal(deadline) {
 		t.Fatal("revocation retention changed")
 	}
+}
+
+func TestMemoryRevocationRejectsExpiredAndLegacyIDs(t *testing.T) {
+	s := NewMemoryStorage("revocable:", 0)
+	defer func() { _ = s.Close() }()
 	expired := NewRevocableSessionID(-time.Second)
 	if err := s.SetSessionIfActive(expired, []byte("late snapshot"), time.Hour); !errors.Is(err, ErrSessionExpired) {
 		t.Fatalf("expired snapshot written: %v", err)
@@ -84,10 +89,16 @@ func TestMemoryRevocationSurvivesDelayedSave(t *testing.T) {
 	if err := s.RevokeSession("legacy"); !errors.Is(err, ErrSessionEncoding) {
 		t.Fatal(err)
 	}
+}
+
+func TestMemoryRevocationHonorsIdleTTLAndRejectsLegacyPayload(t *testing.T) {
+	s := NewMemoryStorage("revocable:", 0)
+	defer func() { _ = s.Close() }()
 	fresh := NewRevocableSessionID(time.Hour)
 	if err := s.SetSessionIfActive(fresh, []byte("x"), time.Minute); err != nil {
 		t.Fatal(err)
 	}
+	deadline, _ := RevocableSessionDeadline(fresh)
 	if !s.data[s.buildKey(fresh)].expiresAt.Before(deadline) {
 		t.Fatal("idle TTL was not honored")
 	}
