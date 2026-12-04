@@ -44,146 +44,172 @@ func TestRevocableFiberLogoutRejectsInflightSave(t *testing.T) {
 				t.Fatal(err)
 			}
 			store1, store2 := fibersession.NewStore(firstConfig), fibersession.NewStore(secondConfig)
-			app := fiber.New()
-			app.Get("/seed", func(c fiber.Ctx) error {
-				sess, err := store1.Get(c)
-				if err != nil {
-					return err
-				}
-				defer sess.Release()
-				sess.Set(session.KeyUserID, "user-1")
-				if err := session.Authenticate(sess); err != nil {
-					return err
-				}
-				return c.SendString(sess.ID())
-			})
 			entered, resume := make(chan struct{}), make(chan struct{})
 			saveResult := make(chan error, 1)
-			app.Get("/hold", func(c fiber.Ctx) error {
-				sess, err := store1.Get(c)
-				if err != nil {
-					return err
-				}
-				defer sess.Release()
-				close(entered)
-				<-resume
-				sess.Set("role", "viewer")
-				err = sess.Save()
-				saveResult <- err
-				if err != nil {
-					return c.SendStatus(409)
-				}
-				return c.SendStatus(200)
-			})
-			app.Post("/logout", func(c fiber.Ctx) error {
-				sess, err := store2.Get(c)
-				if err != nil {
-					return err
-				}
-				defer sess.Release()
-				if err := session.Unauthenticate(sess); err != nil {
-					return err
-				}
-				return c.SendStatus(200)
-			})
-			app.Get("/check", func(c fiber.Ctx) error {
-				sess, err := store2.Get(c)
-				if err != nil {
-					return err
-				}
-				defer sess.Release()
-				if !session.IsAuthenticated(sess) {
-					return c.SendStatus(401)
-				}
-				return c.SendStatus(200)
-			})
-			response, err := app.Test(httptest.NewRequest("GET", "http://example.com/seed", nil))
-			if err != nil {
-				t.Fatal(err)
-			}
-			raw, err := io.ReadAll(response.Body)
-			_ = response.Body.Close()
-			if err != nil || response.StatusCode != 200 {
-				t.Fatalf("seed %d %v", response.StatusCode, err)
-			}
-			id := string(raw)
-			request := func(method, path string) *http.Request {
-				r := httptest.NewRequest(method, "http://example.com"+path, nil)
-				r.AddCookie(&http.Cookie{Name: "revocable_id", Value: id})
-				return r
-			}
-			held := make(chan error, 1)
-			go func() {
-				response, err := app.Test(request("GET", "/hold"))
-				if err == nil {
-					_ = response.Body.Close()
-					if response.StatusCode != 200 && response.StatusCode != 409 {
-						err = fmt.Errorf("hold %d", response.StatusCode)
-					}
-				}
-				held <- err
-			}()
-			<-entered
-			response, err = app.Test(request("POST", "/logout"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = response.Body.Close()
-			if response.StatusCode != 200 {
-				t.Fatalf("logout %d", response.StatusCode)
-			}
-			cleared := false
-			for _, cookie := range response.Cookies() {
-				if cookie.Name == "revocable_id" && cookie.Value == "" {
-					cleared = true
-				}
-			}
-			if !cleared {
-				t.Fatal("logout did not clear browser cookie")
-			}
-			close(resume)
-			if err := <-held; err != nil {
-				t.Fatal(err)
-			}
-			// The logout ran in this process. Fiber v3.7.0 notices that itself and
-			// drops the save without calling the storage, so Save returns nil;
-			// otherwise the storage refuses the write. Either way nothing is
-			// stored, which the /check request below verifies.
-			if err := <-saveResult; err != nil && !errors.Is(err, session.ErrSessionRevoked) {
-				t.Fatalf("unexpected save result: %v", err)
-			}
-			response, err = app.Test(request("GET", "/check"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			_ = response.Body.Close()
-			if response.StatusCode != 401 {
-				t.Fatal("old cookie authenticated after logout")
-			}
-			expired := session.NewRevocableSessionID(-time.Second)
-			if err := firstConfig.Storage.Set(expired, []byte("stale snapshot after retention"), time.Hour); !errors.Is(err, session.ErrSessionExpired) {
-				t.Fatalf("expired writer accepted: %v", err)
-			}
-			if err := firstConfig.Storage.Reset(); err == nil {
-				t.Fatal("reset could delete revocation markers")
-			}
-			if payload, err := firstConfig.Storage.Get("legacy-cookie"); err != nil || payload != nil {
-				t.Fatalf("legacy identity accepted: %q %v", payload, err)
-			}
-			if err := firstConfig.Storage.Set("legacy-cookie", []byte("x"), time.Hour); err == nil {
-				t.Fatal("legacy writer accepted")
-			}
-			tooFar := session.NewRevocableSessionID(2 * time.Hour)
-			if payload, err := firstConfig.Storage.Get(tooFar); err != nil || payload != nil {
-				t.Fatal("future identifier accepted")
-			}
-			if err := firstConfig.Storage.Set(tooFar, []byte("x"), time.Hour); err == nil {
-				t.Fatal("future writer accepted")
-			}
+			app := newRevocableLogoutTestApp(store1, store2, entered, resume, saveResult)
+			id := seedRevocableLogoutSession(t, app)
+			assertLogoutRejectsInflightSave(t, app, id, entered, resume, saveResult)
+			assertRevocableStorageRejectsInvalidSessions(t, firstConfig.Storage)
 			if strings.Contains(id, "user-1") {
 				t.Fatal("identifier exposed identity")
 			}
 		})
+	}
+}
+
+func newRevocableLogoutTestApp(store1, store2 *fibersession.Store, entered chan<- struct{}, resume <-chan struct{}, saveResult chan<- error) *fiber.App {
+	app := fiber.New()
+	app.Get("/seed", func(c fiber.Ctx) error {
+		sess, err := store1.Get(c)
+		if err != nil {
+			return err
+		}
+		defer sess.Release()
+		sess.Set(session.KeyUserID, "user-1")
+		if err := session.Authenticate(sess); err != nil {
+			return err
+		}
+		return c.SendString(sess.ID())
+	})
+	app.Get("/hold", func(c fiber.Ctx) error {
+		sess, err := store1.Get(c)
+		if err != nil {
+			return err
+		}
+		defer sess.Release()
+		close(entered)
+		<-resume
+		sess.Set("role", "viewer")
+		err = sess.Save()
+		saveResult <- err
+		if err != nil {
+			return c.SendStatus(409)
+		}
+		return c.SendStatus(200)
+	})
+	app.Post("/logout", func(c fiber.Ctx) error {
+		sess, err := store2.Get(c)
+		if err != nil {
+			return err
+		}
+		defer sess.Release()
+		if err := session.Unauthenticate(sess); err != nil {
+			return err
+		}
+		return c.SendStatus(200)
+	})
+	app.Get("/check", func(c fiber.Ctx) error {
+		sess, err := store2.Get(c)
+		if err != nil {
+			return err
+		}
+		defer sess.Release()
+		if !session.IsAuthenticated(sess) {
+			return c.SendStatus(401)
+		}
+		return c.SendStatus(200)
+	})
+	return app
+}
+
+func seedRevocableLogoutSession(t *testing.T, app *fiber.App) string {
+	t.Helper()
+	response, err := app.Test(httptest.NewRequest("GET", "http://example.com/seed", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(response.Body)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != 200 {
+		t.Fatalf("seed %d %v", response.StatusCode, err)
+	}
+	id := string(raw)
+	return id
+}
+
+func assertLogoutRejectsInflightSave(t *testing.T, app *fiber.App, id string, entered <-chan struct{}, resume chan<- struct{}, saveResult <-chan error) {
+	t.Helper()
+	request := func(method, path string) *http.Request {
+		r := httptest.NewRequest(method, "http://example.com"+path, nil)
+		r.AddCookie(&http.Cookie{Name: "revocable_id", Value: id})
+		return r
+	}
+	held := make(chan error, 1)
+	go func() {
+		response, err := app.Test(request("GET", "/hold"))
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode != 200 && response.StatusCode != 409 {
+				err = fmt.Errorf("hold %d", response.StatusCode)
+			}
+		}
+		held <- err
+	}()
+	<-entered
+	assertRevocableLogout(t, app, request("POST", "/logout"))
+	close(resume)
+	if err := <-held; err != nil {
+		t.Fatal(err)
+	}
+	// The logout ran in this process. Fiber v3.7.0 notices that itself and
+	// drops the save without calling the storage, so Save returns nil;
+	// otherwise the storage refuses the write. Either way nothing is
+	// stored, which the /check request below verifies.
+	if err := <-saveResult; err != nil && !errors.Is(err, session.ErrSessionRevoked) {
+		t.Fatalf("unexpected save result: %v", err)
+	}
+	response, err := app.Test(request("GET", "/check"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 401 {
+		t.Fatal("old cookie authenticated after logout")
+	}
+}
+
+func assertRevocableLogout(t *testing.T, app *fiber.App, req *http.Request) {
+	t.Helper()
+	response, err := app.Test(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != 200 {
+		t.Fatalf("logout %d", response.StatusCode)
+	}
+	cleared := false
+	for _, cookie := range response.Cookies() {
+		if cookie.Name == "revocable_id" && cookie.Value == "" {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatal("logout did not clear browser cookie")
+	}
+}
+
+func assertRevocableStorageRejectsInvalidSessions(t *testing.T, storage fiber.Storage) {
+	t.Helper()
+	expired := session.NewRevocableSessionID(-time.Second)
+	if err := storage.Set(expired, []byte("stale snapshot after retention"), time.Hour); !errors.Is(err, session.ErrSessionExpired) {
+		t.Fatalf("expired writer accepted: %v", err)
+	}
+	if err := storage.Reset(); err == nil {
+		t.Fatal("reset could delete revocation markers")
+	}
+	if payload, err := storage.Get("legacy-cookie"); err != nil || payload != nil {
+		t.Fatalf("legacy identity accepted: %q %v", payload, err)
+	}
+	if err := storage.Set("legacy-cookie", []byte("x"), time.Hour); err == nil {
+		t.Fatal("legacy writer accepted")
+	}
+	tooFar := session.NewRevocableSessionID(2 * time.Hour)
+	if payload, err := storage.Get(tooFar); err != nil || payload != nil {
+		t.Fatal("future identifier accepted")
+	}
+	if err := storage.Set(tooFar, []byte("x"), time.Hour); err == nil {
+		t.Fatal("future writer accepted")
 	}
 }
 
