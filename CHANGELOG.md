@@ -10,6 +10,13 @@ also changes the module path. The current one is
 
 ## [Unreleased]
 
+## [3.2.6] - 2026-12-05
+
+### Changed
+
+- Update Redis session storage to `redis-kit` v1.8.5 and `go-redis/v9` v9.24.1.
+- Update the Fiber adapter dependencies, including `fasthttp` v1.81.0, and the test Redis server, `miniredis/v2`, to v2.41.0.
+
 ## [3.2.5] - 2026-11-26
 
 ### Changed
@@ -423,7 +430,8 @@ to the root package imports.
   `RedisStorage` was given the same behaviour so the two backends agree.
 - `MemoryStorage.Close` is idempotent. A second call panicked.
 
-[Unreleased]: https://github.com/soulteary/session-kit/compare/v3.2.4...HEAD
+[Unreleased]: https://github.com/soulteary/session-kit/compare/v3.2.6...HEAD
+[3.2.6]: https://github.com/soulteary/session-kit/compare/v3.2.5...v3.2.6
 [3.2.4]: https://github.com/soulteary/session-kit/compare/v3.2.3...v3.2.4
 [3.2.3]: https://github.com/soulteary/session-kit/compare/v3.2.2...v3.2.3
 [3.2.2]: https://github.com/soulteary/session-kit/compare/v3.2.1...v3.2.2
