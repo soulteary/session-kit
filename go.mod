@@ -6,7 +6,7 @@ require (
 	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/gofiber/fiber/v3 v3.7.0
 	github.com/redis/go-redis/v9 v9.24.1
-	github.com/soulteary/redis-kit v1.8.4
+	github.com/soulteary/redis-kit v1.8.5
 )
 
 require (
